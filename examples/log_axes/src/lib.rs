@@ -8,15 +8,15 @@ pub use app::LogScaleExample;
 
 impl PlotExample for LogScaleExample {
     fn name(&self) -> &'static str {
-        "lines"
+        "log_axes"
     }
 
     fn title(&self) -> &'static str {
-        "Line Demo"
+        "Log Axes Demo"
     }
 
     fn description(&self) -> &'static str {
-        "This example demonstrates various line plotting features including animated lines, different line styles (solid, dashed, dotted), gradients, fills, axis inversion, and coordinate display. It shows a comprehensive set of line customization options."
+        "This example demonstrates the ability to change axes scaling to logs."
     }
 
     fn tags(&self) -> &'static [&'static str] {
