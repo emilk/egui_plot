@@ -40,6 +40,7 @@ pub use crate::cursor::Cursor;
 pub use crate::data::PlotPoints;
 pub use crate::grid::GridInput;
 pub use crate::grid::GridMark;
+pub use crate::grid::default_grid_spacer;
 pub use crate::grid::log_grid_spacer;
 pub use crate::grid::uniform_grid_spacer;
 pub use crate::item_id::ItemId;

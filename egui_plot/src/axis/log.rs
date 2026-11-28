@@ -1,3 +1,4 @@
+use crate::AxisScale;
 use crate::GridInput;
 use crate::axis::linear::LinearAxisSpace;
 use crate::axis::transform::AxisSpace;
@@ -51,6 +52,10 @@ impl LogAxis {
             base,
         }
     }
+
+    pub fn base(&self) -> LogBase {
+        self.base
+    }
 }
 
 impl AxisSpace for LogAxis {
@@ -101,14 +106,16 @@ impl AxisSpace for LogAxis {
         end_value - start_position_value
     }
 
-    fn grid_input(&self, _spacing: f32) -> GridInput {
-        //todo: This still isn't right
-        let max_exponent = self.exponent_scale.value_max();
-        let min_step_exponent = max_exponent - 3.0;
-
+    /// `base_step_size` is in exponent units (e.g. decades), see
+    /// [`GridInput::base_step_size`].
+    fn grid_input(&self, spacing: f32) -> GridInput {
         GridInput {
             bounds: (self.value_min(), self.value_max()),
-            base_step_size: self.base.power(min_step_exponent),
+            base_step_size: self.exponent_scale.grid_input(spacing).base_step_size,
+            scale: match self.base {
+                LogBase::Base10 => AxisScale::Log10,
+                LogBase::Base2 => AxisScale::Log2,
+            },
         }
     }
 

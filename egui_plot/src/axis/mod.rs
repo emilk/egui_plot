@@ -73,6 +73,23 @@ impl AxisScale {
             Self::Log2 => LogAxis::new(bounds, frame, invert, LogBase::Base2).into(),
         }
     }
+
+    /// The base of the logarithm, or `None` for a linear scale.
+    pub fn log_base(&self) -> Option<f64> {
+        match self {
+            Self::Linear => None,
+            Self::Log10 => Some(10.0),
+            Self::Log2 => Some(2.0),
+        }
+    }
+
+    /// The tick label formatter used when the user hasn't set one.
+    pub(crate) fn default_tick_formatter(&self, mark: GridMark, range: &RangeInclusive<f64>) -> String {
+        match self {
+            Self::Linear => AxisHints::default_formatter(mark, range),
+            Self::Log10 | Self::Log2 => AxisHints::default_log_formatter(mark),
+        }
+    }
 }
 
 /// An enum style dispatch for the axis space.
@@ -80,6 +97,18 @@ impl AxisScale {
 pub enum AxisSpaceImpl {
     Linear(LinearAxisSpace),
     Log(LogAxis),
+}
+
+impl AxisSpaceImpl {
+    pub(super) fn scale(&self) -> AxisScale {
+        match self {
+            Self::Linear(_) => AxisScale::Linear,
+            Self::Log(axis) => match axis.base() {
+                LogBase::Base10 => AxisScale::Log10,
+                LogBase::Base2 => AxisScale::Log2,
+            },
+        }
+    }
 }
 
 impl From<LinearAxisSpace> for AxisSpaceImpl {
@@ -214,7 +243,8 @@ impl AxisSpace for AxisSpaceImpl {
 #[derive(Clone)]
 pub struct AxisHints<'a> {
     pub(super) label: WidgetText,
-    pub(super) formatter: Arc<AxisFormatterFn<'a>>,
+    /// `None` uses a default formatter suited to the axis scale.
+    pub(super) formatter: Option<Arc<AxisFormatterFn<'a>>>,
     pub(super) min_thickness: f32,
     pub(super) placement: Placement,
     pub(super) label_spacing: Rangef,
@@ -236,11 +266,11 @@ impl<'a> AxisHints<'a> {
     /// Initializes a default axis configuration for the specified axis.
     ///
     /// `label` is empty.
-    /// `formatter` is default float to string formatter.
+    /// `formatter` is the default float to string formatter for the axis scale.
     pub fn new(axis: Axis) -> Self {
         Self {
             label: Default::default(),
-            formatter: Arc::new(Self::default_formatter),
+            formatter: None,
             min_thickness: 14.0,
             placement: Placement::LeftBottom,
             label_spacing: match axis {
@@ -259,7 +289,7 @@ impl<'a> AxisHints<'a> {
     /// axis.
     #[inline]
     pub fn formatter(mut self, fmt: impl Fn(GridMark, &RangeInclusive<f64>) -> String + 'a) -> Self {
-        self.formatter = Arc::new(fmt);
+        self.formatter = Some(Arc::new(fmt));
         self
     }
 
@@ -269,6 +299,31 @@ impl<'a> AxisHints<'a> {
         let num_decimals = -mark.step_size.log10().round() as usize;
 
         emath::format_with_decimals_in_range(mark.value, num_decimals..=num_decimals)
+    }
+
+    /// Default tick formatter for log axes.
+    ///
+    /// The step-based rule above doesn't work on its own here: a mark at a
+    /// power (e.g. `0.01`) has a `step_size` spanning a whole decade
+    /// (`0.09`), which would give too few decimals. So precision comes from
+    /// whichever of the value and the step is smaller. Very large or small
+    /// values use scientific notation.
+    fn default_log_formatter(mark: GridMark) -> String {
+        let value = mark.value;
+        if !value.is_finite() || value <= 0.0 {
+            return String::new();
+        }
+        let value_exp = decimal_exponent(value);
+        // The smaller of the value and the step decides how many digits we need.
+        let finest_exp = value_exp.min(decimal_exponent(mark.step_size));
+
+        if (-4..6).contains(&value_exp) {
+            let decimals = (-finest_exp).max(0) as usize;
+            emath::format_with_decimals_in_range(value, decimals..=decimals)
+        } else {
+            let mantissa_digits = (value_exp - finest_exp).max(0) as usize;
+            format!("{value:.mantissa_digits$e}")
+        }
     }
 
     /// Specify axis label.
@@ -437,7 +492,10 @@ impl<'a> AxisWidget<'a> {
 
         // Add tick labels:
         for step in self.steps.iter() {
-            let text = (self.hints.formatter)(*step, &self.range);
+            let text = match &self.hints.formatter {
+                Some(formatter) => formatter(*step, &self.range),
+                None => transform.axis_scale(axis).default_tick_formatter(*step, &self.range),
+            };
             if !text.is_empty() {
                 let spacing_in_points = axis_space
                     .screen_distance_between_values(step.value, step.value + step.step_size)
@@ -515,5 +573,55 @@ impl<'a> AxisWidget<'a> {
             }
         }
         thickness
+    }
+}
+
+/// The base-10 exponent of `x` in scientific notation, i.e. the position of
+/// its leading digit: `250.0 -> 2`, `1.0 -> 0`, `0.03 -> -2`.
+fn decimal_exponent(x: f64) -> i32 {
+    // Small epsilon so that e.g. 0.09999999 (meant to be 0.1) gives -1, not -2.
+    (x.abs().log10() + 1e-9).floor() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log_fmt(value: f64, step_size: f64) -> String {
+        AxisHints::default_log_formatter(GridMark { value, step_size })
+    }
+
+    #[test]
+    fn log_formatter_major_marks() {
+        // Major marks: step_size spans a decade (9 * value).
+        assert_eq!(log_fmt(0.01, 0.09), "0.01");
+        assert_eq!(log_fmt(1.0, 9.0), "1");
+        assert_eq!(log_fmt(1000.0, 9000.0), "1000");
+        assert_eq!(log_fmt(1e-6, 9e-6), "1e-6");
+        assert_eq!(log_fmt(1e9, 9e9), "1e9");
+    }
+
+    #[test]
+    fn log_formatter_minor_marks() {
+        assert_eq!(log_fmt(0.03, 0.01), "0.03");
+        assert_eq!(log_fmt(2.5, 0.1), "2.5");
+        assert_eq!(log_fmt(300.0, 100.0), "300");
+        // Floating point noise from i * step must not leak into the label.
+        assert_eq!(log_fmt(3.0 * 1e-7, 1e-7), "3e-7");
+        assert_eq!(log_fmt(2.55e7, 1e5), "2.55e7");
+    }
+
+    #[test]
+    fn decimal_exponent_examples() {
+        assert_eq!(decimal_exponent(250.0), 2);
+        assert_eq!(decimal_exponent(1.0), 0);
+        assert_eq!(decimal_exponent(0.03), -2);
+        assert_eq!(decimal_exponent(0.1 - 1e-15), -1);
+    }
+
+    #[test]
+    fn log_formatter_rejects_non_positive() {
+        assert_eq!(log_fmt(0.0, 1.0), "");
+        assert_eq!(log_fmt(-1.0, 1.0), "");
     }
 }

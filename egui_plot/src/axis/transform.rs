@@ -217,6 +217,13 @@ impl PlotTransform {
         }
     }
 
+    pub(crate) fn axis_scale(&self, axis: Axis) -> AxisScale {
+        match axis {
+            Axis::X => self.x_axis.scale(),
+            Axis::Y => self.y_axis.scale(),
+        }
+    }
+
     pub fn position_from_point_x(&self, value: f64) -> f32 {
         self.x_axis.position_from_value(value)
     }

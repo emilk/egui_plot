@@ -1,3 +1,4 @@
+use crate::AxisScale;
 use crate::GridInput;
 use crate::axis::transform::AxisSpace;
 use emath::{Rangef, remap};
@@ -101,6 +102,7 @@ impl AxisSpace for LinearAxisSpace {
         GridInput {
             bounds: (self.min, self.max),
             base_step_size: self.dvalue_per_dpos().abs() * (spacing as f64),
+            scale: AxisScale::Linear,
         }
     }
 

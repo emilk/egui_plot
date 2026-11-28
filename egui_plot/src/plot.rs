@@ -192,7 +192,7 @@ impl<'a> Plot<'a> {
 
             show_grid: true.into(),
             grid_spacing: Rangef::new(8.0, 300.0),
-            grid_spacers: [crate::grid::log_grid_spacer(10), crate::grid::log_grid_spacer(10)],
+            grid_spacers: [crate::grid::default_grid_spacer(), crate::grid::default_grid_spacer()],
             grid_color: None,
             grid_strength_exponent: 0.5,
             clamp_grid: false,
@@ -460,6 +460,9 @@ impl<'a> Plot<'a> {
     ///
     /// Default is a log-10 grid, i.e. every plot unit is divided into 10 other
     /// units.
+    /// Note that on a logarithmic axis ([`GridInput::scale`]),
+    /// [`GridInput::base_step_size`] is in exponent units (e.g. decades), not
+    /// value units.
     ///
     /// The function has this signature:
     /// ```ignore
@@ -775,7 +778,7 @@ impl<'a> Plot<'a> {
     #[inline]
     pub fn x_axis_formatter(mut self, fmt: impl Fn(GridMark, &RangeInclusive<f64>) -> String + 'a) -> Self {
         if let Some(main) = self.x_axes.first_mut() {
-            main.formatter = Arc::new(fmt);
+            main.formatter = Some(Arc::new(fmt));
         }
         self
     }
@@ -788,7 +791,7 @@ impl<'a> Plot<'a> {
     #[inline]
     pub fn y_axis_formatter(mut self, fmt: impl Fn(GridMark, &RangeInclusive<f64>) -> String + 'a) -> Self {
         if let Some(main) = self.y_axes.first_mut() {
-            main.formatter = Arc::new(fmt);
+            main.formatter = Some(Arc::new(fmt));
         }
         self
     }
@@ -1294,13 +1297,11 @@ impl<'a> Plot<'a> {
         let bounds = mem.transform.bounds();
         let x_axis_range = bounds.range_x();
         let x_steps = Arc::new({
-            let input = mem.transform.axis_space(Axis::X).grid_input(self.grid_spacing.min);
-            (self.grid_spacers[0])(input)
+            self.grid_marks(&mem.transform, Axis::X)
         });
         let y_axis_range = bounds.range_y();
         let y_steps = Arc::new({
-            let input = mem.transform.axis_space(Axis::Y).grid_input(self.grid_spacing.min);
-            (self.grid_spacers[1])(input)
+            self.grid_marks(&mem.transform, Axis::Y)
         });
 
         // Process X-axis widgets
@@ -1497,6 +1498,12 @@ impl<'a> Plot<'a> {
         }
     }
 
+    /// Compute the grid marks for an axis.
+    fn grid_marks(&self, transform: &PlotTransform, axis: Axis) -> Vec<GridMark> {
+        let input = transform.axis_space(axis).grid_input(self.grid_spacing.min);
+        (self.grid_spacers[usize::from(axis)])(input)
+    }
+
     fn paint_grid_direction(
         &self,
         ui: &Ui,
@@ -1511,9 +1518,7 @@ impl<'a> Plot<'a> {
         let bounds = transform.bounds();
         let value_cross = 0.0_f64.clamp(bounds.min[1 - iaxis], bounds.max[1 - iaxis]);
 
-        let axis_space = transform.axis_space(axis);
-        let input = axis_space.grid_input(self.grid_spacing.min);
-        let steps = (self.grid_spacers[iaxis])(input);
+        let steps = self.grid_marks(transform, axis);
 
         let clamp_range = self.clamp_grid.then(|| {
             let mut tight_bounds = PlotBounds::NOTHING;
