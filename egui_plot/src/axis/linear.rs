@@ -53,7 +53,7 @@ impl LinearAxisSpace {
         *as_f32.start() as f64..=*as_f32.end() as f64
     }
 
-    fn dvalue_per_dpos(&self) -> f64 {
+    pub(crate) fn dvalue_per_dpos(&self) -> f64 {
         let frame_range = self.frame_range_f64();
         self.value_length() / (frame_range.end() - frame_range.start())
     }

@@ -28,6 +28,8 @@ impl From<[f64; 2]> for PlotPoint {
 }
 
 impl PlotPoint {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
     #[inline(always)]
     pub fn new(x: impl Into<f64>, y: impl Into<f64>) -> Self {
         Self {
@@ -317,7 +319,10 @@ pub struct BoundsLinkGroups(pub HashMap<Id, LinkedBounds>);
 pub enum BoundsModification {
     SetX(RangeInclusive<f64>),
     SetY(RangeInclusive<f64>),
+    /// Translation in plot coordinates.
     Translate(Vec2),
+    /// Translation in screen points, which works on any axis scale.
+    TranslateScreen(Vec2),
     AutoBounds(Vec2b),
     Zoom(Vec2, PlotPoint),
 }

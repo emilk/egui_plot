@@ -1062,33 +1062,47 @@ impl<'a> Plot<'a> {
             mem.auto_bounds = true.into();
         }
 
-        // Apply bounds modifications.
+        // Apply bounds modifications through a transform. This allows us to account
+        // for the different axis scales (e.g. linear, log) if required by the method.
+        let mut transform = PlotTransform::new_with_invert_axis(
+            plot_rect,
+            bounds,
+            self.x_scale,
+            self.y_scale,
+            self.center_axis,
+            Vec2b::new(self.invert_x, self.invert_y),
+        );
         for modification in &plot_ui.bounds_modifications {
             match modification {
                 BoundsModification::SetX(range) => {
-                    bounds.min[0] = *range.start();
-                    bounds.max[0] = *range.end();
+                    transform.set_axis_range(Axis::X, range.clone());
                     mem.auto_bounds.x = false;
                 }
                 BoundsModification::SetY(range) => {
-                    bounds.min[1] = *range.start();
-                    bounds.max[1] = *range.end();
+                    transform.set_axis_range(Axis::Y, range.clone());
                     mem.auto_bounds.y = false;
                 }
                 BoundsModification::Translate(delta) => {
-                    let delta = (delta.x as f64, delta.y as f64);
-                    bounds.translate(delta);
+                    // Deliberately in plot coordinates: see `PlotUi::translate_bounds`.
+                    let mut shifted = transform.bounds();
+                    shifted.translate((delta.x as f64, delta.y as f64));
+                    transform.set_bounds(shifted);
+                    mem.auto_bounds = false.into();
+                }
+                BoundsModification::TranslateScreen(delta) => {
+                    transform.translate_bounds((delta.x as f64, delta.y as f64));
                     mem.auto_bounds = false.into();
                 }
                 BoundsModification::AutoBounds(new_auto_bounds) => {
                     mem.auto_bounds = *new_auto_bounds;
                 }
                 BoundsModification::Zoom(zoom_factor, center) => {
-                    bounds.zoom(*zoom_factor, *center);
+                    transform.zoom_around_point(*zoom_factor, *center);
                     mem.auto_bounds = false.into();
                 }
             }
         }
+        let mut bounds = transform.bounds();
 
         // Reset bounds to initial bounds if current auto_bounds are active.
         if mem.auto_bounds.x {
@@ -1113,12 +1127,16 @@ impl<'a> Plot<'a> {
                 }
             }
 
-            if auto_x {
-                bounds.add_relative_margin_x(self.margin_fraction);
+            // Add the margin per axis, according to its scale.
+            if auto_x && bounds.is_valid_x() {
+                transform.set_axis_range(Axis::X, bounds.range_x());
+                transform.add_relative_margin(Axis::X, self.margin_fraction.x);
+                bounds.set_x(&transform.bounds());
             }
-
-            if auto_y {
-                bounds.add_relative_margin_y(self.margin_fraction);
+            if auto_y && bounds.is_valid_y() {
+                transform.set_axis_range(Axis::Y, bounds.range_y());
+                transform.add_relative_margin(Axis::Y, self.margin_fraction.y);
+                bounds.set_y(&transform.bounds());
             }
         }
 
@@ -1296,13 +1314,9 @@ impl<'a> Plot<'a> {
     fn render_axis_widgets(&self, ui: &mut Ui, mem: &mut PlotMemory, mut axis_widgets: AxisWidgets<'_>) {
         let bounds = mem.transform.bounds();
         let x_axis_range = bounds.range_x();
-        let x_steps = Arc::new({
-            self.grid_marks(&mem.transform, Axis::X)
-        });
+        let x_steps = Arc::new(self.grid_marks(&mem.transform, Axis::X));
         let y_axis_range = bounds.range_y();
-        let y_steps = Arc::new({
-            self.grid_marks(&mem.transform, Axis::Y)
-        });
+        let y_steps = Arc::new(self.grid_marks(&mem.transform, Axis::Y));
 
         // Process X-axis widgets
         for widget in &mut axis_widgets[0] {
@@ -1979,10 +1993,22 @@ impl<'a> PlotUi<'a> {
         self.bounds_modifications.push(BoundsModification::SetY(range.into()));
     }
 
-    /// Move the plot bounds. Can be useful for implementing alternative plot
-    /// navigation methods.
+    /// Move the plot bounds by a delta in plot coordinates. Can be useful for
+    /// implementing alternative plot navigation methods.
+    ///
+    /// On a logarithmic axis, a fixed delta in plot coordinates is not a
+    /// uniform shift (it moves the lower bound much further on screen than
+    /// the upper one), so for panning prefer [`Self::translate_bounds_screen`].
     pub fn translate_bounds(&mut self, delta_pos: Vec2) {
         self.bounds_modifications.push(BoundsModification::Translate(delta_pos));
+    }
+
+    /// Move the plot bounds by a delta in screen points. Works on any axis
+    /// scale where the [`Self::translate_bounds_screen`] also results in a scale
+    /// change for logarithmic scales.
+    pub fn translate_bounds_screen(&mut self, delta_screen: Vec2) {
+        self.bounds_modifications
+            .push(BoundsModification::TranslateScreen(delta_screen));
     }
 
     /// Whether the plot axes were in auto-bounds mode in the last frame. If
@@ -2045,7 +2071,7 @@ impl<'a> PlotUi<'a> {
     /// The pointer drag delta in plot coordinates.
     pub fn pointer_coordinate_drag_delta(&self) -> Vec2 {
         let delta = self.response.drag_delta();
-        let position = self.pointer_coordinate().expect("Needed for drag action");
+        let position = self.pointer_coordinate().unwrap_or(PlotPoint::ZERO);
         let x = self
             .transform()
             .axis_space(Axis::X)

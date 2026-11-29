@@ -66,6 +66,12 @@ pub trait AxisSpace: Debug + Clone {
             self.set_value_range(new_min..=new_max);
         }
     }
+
+    /// Extend both ends of the range by `fraction` of its length, measured
+    /// the way it appears on screen (i.e. in exponent space on log axes).
+    fn expand_relative(&mut self, fraction: f64) {
+        self.expand(self.value_length().max(0.0) * fraction);
+    }
 }
 
 /// Contains the screen rectangle and the plot bounds and provides methods to
@@ -184,6 +190,22 @@ impl PlotTransform {
         self.y_axis.set_value_range(bounds.range_y());
     }
 
+    /// Set the value range of a single axis.
+    pub(crate) fn set_axis_range(&mut self, axis: Axis, range: RangeInclusive<f64>) {
+        match axis {
+            Axis::X => self.x_axis.set_value_range(range),
+            Axis::Y => self.y_axis.set_value_range(range),
+        }
+    }
+
+    /// Extend an axis by `fraction` of its on-screen span on each side.
+    pub(crate) fn add_relative_margin(&mut self, axis: Axis, fraction: f32) {
+        match axis {
+            Axis::X => self.x_axis.expand_relative(fraction as f64),
+            Axis::Y => self.y_axis.expand_relative(fraction as f64),
+        }
+    }
+
     pub fn translate_bounds(&mut self, mut delta_pos: (f64, f64)) {
         if self.centered.x {
             delta_pos.0 = 0.;
@@ -197,8 +219,13 @@ impl PlotTransform {
 
     /// Zoom by a relative factor with the given screen position as center.
     pub fn zoom(&mut self, zoom_factor: Vec2, center: Pos2) {
-        let center = self.value_from_position(center);
+        self.zoom_around_point(zoom_factor, self.value_from_position(center));
+    }
 
+    /// Zoom by a relative factor with the given plot point as center.
+    ///
+    /// The zoom is ignored if it would produce invalid bounds.
+    pub fn zoom_around_point(&mut self, zoom_factor: Vec2, center: PlotPoint) {
         let mut new_x = self.x_axis;
         let mut new_y = self.y_axis;
         new_x.zoom(zoom_factor.x, center.x);
@@ -318,7 +345,58 @@ impl PlotTransform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use assertables::assert_approx_eq;
+    use assertables::{assert_approx_eq, assert_in_delta};
+
+    #[test]
+    fn relative_margin_on_log_axis_is_in_exponent_space() {
+        let frame = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 300.0));
+        let bounds = PlotBounds::from_min_max([1.0, 1.0], [1e10, 1e10]);
+        let mut transform = PlotTransform::new(frame, bounds, AxisScale::Linear, AxisScale::Log10, false);
+
+        // 10 decades, 5% margin = half a decade each side. A value-space
+        // margin would have pushed the lower bound negative.
+        transform.add_relative_margin(Axis::Y, 0.05);
+        let bounds = transform.bounds();
+        // (`margin_fraction` is an f32, so only ~7 significant digits.)
+        assert_in_delta!(bounds.min[1], 10f64.powf(-0.5), 1e-6);
+        assert_in_delta!(bounds.max[1], 10f64.powf(10.5), 1e-6 * 10f64.powf(10.5));
+
+        // The linear X axis is unaffected.
+        assert_in_delta!(bounds.min[0], 1.0, 1e-9);
+        assert_in_delta!(bounds.max[0], 1e10, 1.0);
+    }
+
+    #[test]
+    fn zoom_around_point_on_log_axis_is_in_exponent_space() {
+        let frame = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 300.0));
+        let bounds = PlotBounds::from_min_max([1.0, 1.0], [1e4, 1e4]);
+        let mut transform = PlotTransform::new(frame, bounds, AxisScale::Log10, AxisScale::Log10, false);
+
+        // Zoom in 2x around 100 (the middle decade): 0..4 decades -> 1..3.
+        transform.zoom_around_point(Vec2::splat(2.0), PlotPoint::new(100.0, 100.0));
+        let bounds = transform.bounds();
+        assert_in_delta!(bounds.min[0], 10.0, 1e-9);
+        assert_in_delta!(bounds.max[0], 1000.0, 1e-9);
+    }
+
+    #[test]
+    fn screen_translate_on_log_axis_keeps_decade_span() {
+        // X: 1..1000 (3 decades) over 300 points, so 100 points per decade.
+        let frame = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 300.0));
+        let bounds = PlotBounds::from_min_max([1.0, 1.0], [1000.0, 1000.0]);
+        let mut transform = PlotTransform::new(frame, bounds, AxisScale::Log10, AxisScale::Log10, false);
+
+        // Move the view right by one decade and down (screen +y) by one decade.
+        transform.translate_bounds((100.0, 100.0));
+        let bounds = transform.bounds();
+
+        // Shifts by a whole decade on both ends; the span is unchanged.
+        assert_in_delta!(bounds.min[0], 10.0, 1e-9);
+        assert_in_delta!(bounds.max[0], 10_000.0, 1e-6);
+        // Screen y is inverted, so moving down lowers the values.
+        assert_in_delta!(bounds.min[1], 0.1, 1e-9);
+        assert_in_delta!(bounds.max[1], 100.0, 1e-9);
+    }
 
     #[test]
     fn test_basic_linear_axis_transform() {

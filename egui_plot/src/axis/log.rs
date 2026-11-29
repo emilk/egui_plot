@@ -86,7 +86,6 @@ impl AxisSpace for LogAxis {
     }
 
     fn position_from_value(&self, value: f64) -> f32 {
-        //todo: appropriate response, NaN?
         let exponent = self.base.exponent(value).unwrap_or(0.0);
         self.exponent_scale.position_from_value(exponent)
     }
@@ -97,13 +96,10 @@ impl AxisSpace for LogAxis {
     }
 
     fn position_delta_from_screen_delta(&self, start_position_value: f64, delta: f32) -> f64 {
+        // Uniform in exponent space, so the start only matters when converting back.
         let start_exponent = self.base.exponent(start_position_value).unwrap_or(0.0);
-        let exponent_delta = self
-            .exponent_scale
-            .position_delta_from_screen_delta(start_position_value, delta);
-        let end_exponent = start_exponent + exponent_delta;
-        let end_value = self.base.power(end_exponent);
-        end_value - start_position_value
+        let end_exponent = start_exponent + delta as f64 * self.exponent_scale.dvalue_per_dpos();
+        self.base.power(end_exponent) - start_position_value
     }
 
     /// `base_step_size` is in exponent units (e.g. decades), see
@@ -133,6 +129,10 @@ impl AxisSpace for LogAxis {
         if let Some(exponent) = self.base.exponent(center) {
             self.exponent_scale.zoom(factor, exponent);
         }
+    }
+
+    fn expand_relative(&mut self, fraction: f64) {
+        self.exponent_scale.expand_relative(fraction);
     }
 }
 

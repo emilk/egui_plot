@@ -235,6 +235,13 @@ impl AxisSpace for AxisSpaceImpl {
             Self::Log(axis) => axis.expand(pad),
         }
     }
+
+    fn expand_relative(&mut self, fraction: f64) {
+        match self {
+            Self::Linear(axis) => axis.expand_relative(fraction),
+            Self::Log(axis) => axis.expand_relative(fraction),
+        }
+    }
 }
 
 /// Axis configuration.
