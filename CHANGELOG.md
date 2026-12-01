@@ -4,6 +4,13 @@ All notable changes to the `egui_plot` integration will be noted in this file.
 This file is updated upon each release.
 Changes since the last release can be found at <https://github.com/emilk/egui_plot/compare/latest...HEAD> or by running the `scripts/generate_changelog.py` script.
 
+## 0.39.0 - 2026-12-01
+
+Full diff at https://github.com/emilk/egui_plot/compare/0.38.0..HEAD
+
+#### PRs
+* Update to egui 0.38 [#277](https://github.com/emilk/egui_plot/pull/277) by [@emilk](https://github.com/emilk)
+
 ## 0.38.0 - 2026-10-19
 
 Full diff at https://github.com/emilk/egui_plot/compare/0.37.0..HEAD
