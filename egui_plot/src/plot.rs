@@ -28,10 +28,11 @@ use emath::Vec2b;
 use emath::remap_clamp;
 use emath::vec2;
 
-use crate::axis::Axis;
 use crate::axis::AxisHints;
 use crate::axis::AxisWidget;
 use crate::axis::PlotTransform;
+use crate::axis::transform::AxisSpace as _;
+use crate::axis::{Axis, AxisScale};
 use crate::bounds::BoundsLinkGroups;
 use crate::bounds::BoundsModification;
 use crate::bounds::LinkedBounds;
@@ -114,6 +115,8 @@ pub struct Plot<'a> {
     view_aspect: Option<f32>,
     invert_x: bool,
     invert_y: bool,
+    x_scale: AxisScale,
+    y_scale: AxisScale,
 
     reset: bool,
 
@@ -170,6 +173,8 @@ impl<'a> Plot<'a> {
             view_aspect: None,
             invert_x: false,
             invert_y: false,
+            x_scale: AxisScale::Linear,
+            y_scale: AxisScale::Linear,
 
             reset: false,
 
@@ -187,7 +192,7 @@ impl<'a> Plot<'a> {
 
             show_grid: true.into(),
             grid_spacing: Rangef::new(8.0, 300.0),
-            grid_spacers: [crate::grid::log_grid_spacer(10), crate::grid::log_grid_spacer(10)],
+            grid_spacers: [crate::grid::default_grid_spacer(), crate::grid::default_grid_spacer()],
             grid_color: None,
             grid_strength_exponent: 0.5,
             clamp_grid: false,
@@ -242,6 +247,20 @@ impl<'a> Plot<'a> {
     #[inline]
     pub fn invert_y(mut self, invert: bool) -> Self {
         self.invert_y = invert;
+        self
+    }
+
+    /// Set the scaling mode for the x-axis.
+    #[inline]
+    pub fn x_scale(mut self, scale: AxisScale) -> Self {
+        self.x_scale = scale;
+        self
+    }
+
+    /// Set the scaling mode for the y-axis.
+    #[inline]
+    pub fn y_scale(mut self, scale: AxisScale) -> Self {
+        self.y_scale = scale;
         self
     }
 
@@ -441,6 +460,9 @@ impl<'a> Plot<'a> {
     ///
     /// Default is a log-10 grid, i.e. every plot unit is divided into 10 other
     /// units.
+    /// Note that on a logarithmic axis ([`GridInput::scale`]),
+    /// [`GridInput::base_step_size`] is in exponent units (e.g. decades), not
+    /// value units.
     ///
     /// The function has this signature:
     /// ```ignore
@@ -756,7 +778,7 @@ impl<'a> Plot<'a> {
     #[inline]
     pub fn x_axis_formatter(mut self, fmt: impl Fn(GridMark, &RangeInclusive<f64>) -> String + 'a) -> Self {
         if let Some(main) = self.x_axes.first_mut() {
-            main.formatter = Arc::new(fmt);
+            main.formatter = Some(Arc::new(fmt));
         }
         self
     }
@@ -769,7 +791,7 @@ impl<'a> Plot<'a> {
     #[inline]
     pub fn y_axis_formatter(mut self, fmt: impl Fn(GridMark, &RangeInclusive<f64>) -> String + 'a) -> Self {
         if let Some(main) = self.y_axes.first_mut() {
-            main.formatter = Arc::new(fmt);
+            main.formatter = Some(Arc::new(fmt));
         }
         self
     }
@@ -919,6 +941,8 @@ impl<'a> Plot<'a> {
                 transform: PlotTransform::new_with_invert_axis(
                     plot_rect,
                     self.min_auto_bounds,
+                    self.x_scale,
+                    self.y_scale,
                     self.center_axis,
                     Vec2b::new(self.invert_x, self.invert_y),
                 ),
@@ -934,6 +958,8 @@ impl<'a> Plot<'a> {
                 transform: PlotTransform::new_with_invert_axis(
                     plot_rect,
                     self.min_auto_bounds,
+                    self.x_scale,
+                    self.y_scale,
                     self.center_axis,
                     Vec2b::new(self.invert_x, self.invert_y),
                 ),
@@ -1012,7 +1038,7 @@ impl<'a> Plot<'a> {
 
     fn compute_bounds(&self, ui: &Ui, mem: &mut PlotMemory, plot_ui: &PlotUi<'a>, plot_rect: Rect) {
         // Find the cursors from other plots we need to draw
-        let mut bounds = *plot_ui.last_plot_transform.bounds();
+        let mut bounds = plot_ui.last_plot_transform.bounds();
 
         // Transfer the bounds from a link group.
         if let Some((id, axes)) = self.linked_axes.as_ref() {
@@ -1036,33 +1062,47 @@ impl<'a> Plot<'a> {
             mem.auto_bounds = true.into();
         }
 
-        // Apply bounds modifications.
+        // Apply bounds modifications through a transform. This allows us to account
+        // for the different axis scales (e.g. linear, log) if required by the method.
+        let mut transform = PlotTransform::new_with_invert_axis(
+            plot_rect,
+            bounds,
+            self.x_scale,
+            self.y_scale,
+            self.center_axis,
+            Vec2b::new(self.invert_x, self.invert_y),
+        );
         for modification in &plot_ui.bounds_modifications {
             match modification {
                 BoundsModification::SetX(range) => {
-                    bounds.min[0] = *range.start();
-                    bounds.max[0] = *range.end();
+                    transform.set_axis_range(Axis::X, range.clone());
                     mem.auto_bounds.x = false;
                 }
                 BoundsModification::SetY(range) => {
-                    bounds.min[1] = *range.start();
-                    bounds.max[1] = *range.end();
+                    transform.set_axis_range(Axis::Y, range.clone());
                     mem.auto_bounds.y = false;
                 }
                 BoundsModification::Translate(delta) => {
-                    let delta = (delta.x as f64, delta.y as f64);
-                    bounds.translate(delta);
+                    // Deliberately in plot coordinates: see `PlotUi::translate_bounds`.
+                    let mut shifted = transform.bounds();
+                    shifted.translate((delta.x as f64, delta.y as f64));
+                    transform.set_bounds(shifted);
+                    mem.auto_bounds = false.into();
+                }
+                BoundsModification::TranslateScreen(delta) => {
+                    transform.translate_bounds((delta.x as f64, delta.y as f64));
                     mem.auto_bounds = false.into();
                 }
                 BoundsModification::AutoBounds(new_auto_bounds) => {
                     mem.auto_bounds = *new_auto_bounds;
                 }
                 BoundsModification::Zoom(zoom_factor, center) => {
-                    bounds.zoom(*zoom_factor, *center);
+                    transform.zoom_around_point(*zoom_factor, *center);
                     mem.auto_bounds = false.into();
                 }
             }
         }
+        let mut bounds = transform.bounds();
 
         // Reset bounds to initial bounds if current auto_bounds are active.
         if mem.auto_bounds.x {
@@ -1087,18 +1127,24 @@ impl<'a> Plot<'a> {
                 }
             }
 
-            if auto_x {
-                bounds.add_relative_margin_x(self.margin_fraction);
+            // Add the margin per axis, according to its scale.
+            if auto_x && bounds.is_valid_x() {
+                transform.set_axis_range(Axis::X, bounds.range_x());
+                transform.add_relative_margin(Axis::X, self.margin_fraction.x);
+                bounds.set_x(&transform.bounds());
             }
-
-            if auto_y {
-                bounds.add_relative_margin_y(self.margin_fraction);
+            if auto_y && bounds.is_valid_y() {
+                transform.set_axis_range(Axis::Y, bounds.range_y());
+                transform.add_relative_margin(Axis::Y, self.margin_fraction.y);
+                bounds.set_y(&transform.bounds());
             }
         }
 
         mem.transform = PlotTransform::new_with_invert_axis(
             plot_rect,
             bounds,
+            self.x_scale,
+            self.y_scale,
             self.center_axis,
             Vec2b::new(self.invert_x, self.invert_y),
         );
@@ -1268,21 +1314,9 @@ impl<'a> Plot<'a> {
     fn render_axis_widgets(&self, ui: &mut Ui, mem: &mut PlotMemory, mut axis_widgets: AxisWidgets<'_>) {
         let bounds = mem.transform.bounds();
         let x_axis_range = bounds.range_x();
-        let x_steps = Arc::new({
-            let input = GridInput {
-                bounds: (bounds.min[0], bounds.max[0]),
-                base_step_size: mem.transform.dvalue_dpos()[0].abs() * self.grid_spacing.min as f64,
-            };
-            (self.grid_spacers[0])(input)
-        });
+        let x_steps = Arc::new(self.grid_marks(&mem.transform, Axis::X));
         let y_axis_range = bounds.range_y();
-        let y_steps = Arc::new({
-            let input = GridInput {
-                bounds: (bounds.min[1], bounds.max[1]),
-                base_step_size: mem.transform.dvalue_dpos()[1].abs() * self.grid_spacing.min as f64,
-            };
-            (self.grid_spacers[1])(input)
-        });
+        let y_steps = Arc::new(self.grid_marks(&mem.transform, Axis::Y));
 
         // Process X-axis widgets
         for widget in &mut axis_widgets[0] {
@@ -1347,7 +1381,7 @@ impl<'a> Plot<'a> {
     ) -> (Vec<Shape>, Vec<Cursor>, Option<ItemId>) {
         let mut child_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(*transform.frame())
+                .max_rect(transform.frame())
                 .layout(Layout::default()),
         );
         child_ui.set_clip_rect(transform.frame().intersect(ui.clip_rect()));
@@ -1456,7 +1490,7 @@ impl<'a> Plot<'a> {
             if let Some(pointer) = hover_pos {
                 let font_id = TextStyle::Monospace.resolve(ui.style());
                 let coordinate = transform.value_from_position(pointer);
-                let text = formatter.format(&coordinate, transform.bounds());
+                let text = formatter.format(&coordinate, &transform.bounds());
                 let padded_frame = transform.frame().shrink(4.0);
                 let (anchor, position) = match corner {
                     Corner::LeftTop => (Align2::LEFT_TOP, padded_frame.left_top()),
@@ -1478,6 +1512,12 @@ impl<'a> Plot<'a> {
         }
     }
 
+    /// Compute the grid marks for an axis.
+    fn grid_marks(&self, transform: &PlotTransform, axis: Axis) -> Vec<GridMark> {
+        let input = transform.axis_space(axis).grid_input(self.grid_spacing.min);
+        (self.grid_spacers[usize::from(axis)])(input)
+    }
+
     fn paint_grid_direction(
         &self,
         ui: &Ui,
@@ -1492,11 +1532,7 @@ impl<'a> Plot<'a> {
         let bounds = transform.bounds();
         let value_cross = 0.0_f64.clamp(bounds.min[1 - iaxis], bounds.max[1 - iaxis]);
 
-        let input = GridInput {
-            bounds: (bounds.min[iaxis], bounds.max[iaxis]),
-            base_step_size: transform.dvalue_dpos()[iaxis].abs() * self.grid_spacing.min as f64,
-        };
-        let steps = (self.grid_spacers[iaxis])(input);
+        let steps = self.grid_marks(transform, axis);
 
         let clamp_range = self.clamp_grid.then(|| {
             let mut tight_bounds = PlotBounds::NOTHING;
@@ -1508,6 +1544,7 @@ impl<'a> Plot<'a> {
             tight_bounds
         });
 
+        let axis_space = transform.axis_space(axis);
         for step in steps {
             let value_main = step.value;
 
@@ -1532,7 +1569,9 @@ impl<'a> Plot<'a> {
             };
 
             let pos_in_gui = transform.position_from_point(&value);
-            let spacing_in_points = (transform.dpos_dvalue()[iaxis] * step.step_size).abs() as f32;
+            let spacing_in_points = axis_space
+                .screen_distance_between_values(step.value, step.value + step.step_size)
+                .abs();
 
             if spacing_in_points <= self.grid_spacing.min {
                 continue; // Too close together
@@ -1694,7 +1733,7 @@ impl<'a> Plot<'a> {
 
         // Get the painter from ui and configure it with the plot's clip rect
         // The painter is used to render all accumulated shapes
-        let painter = ui.painter().with_clip_rect(*mem.transform.frame());
+        let painter = ui.painter().with_clip_rect(mem.transform.frame());
         painter.extend(shapes);
 
         // Paint interaction shapes (e.g. the boxed zoom rect) on top of the plot contents.
@@ -1733,7 +1772,7 @@ impl<'a> Plot<'a> {
                 link_groups.0.insert(
                     *id,
                     LinkedBounds {
-                        bounds: *mem.transform().bounds(),
+                        bounds: mem.transform().bounds(),
                         auto_bounds: mem.auto_bounds,
                     },
                 );
@@ -1932,7 +1971,7 @@ impl<'a> PlotUi<'a> {
     /// this will return bounds centered on the origin. The bounds do
     /// not change until the plot is drawn.
     pub fn plot_bounds(&self) -> PlotBounds {
-        *self.last_plot_transform.bounds()
+        self.last_plot_transform.bounds()
     }
 
     /// Set the plot bounds. Can be useful for implementing alternative plot
@@ -1954,10 +1993,22 @@ impl<'a> PlotUi<'a> {
         self.bounds_modifications.push(BoundsModification::SetY(range.into()));
     }
 
-    /// Move the plot bounds. Can be useful for implementing alternative plot
-    /// navigation methods.
+    /// Move the plot bounds by a delta in plot coordinates. Can be useful for
+    /// implementing alternative plot navigation methods.
+    ///
+    /// On a logarithmic axis, a fixed delta in plot coordinates is not a
+    /// uniform shift (it moves the lower bound much further on screen than
+    /// the upper one), so for panning prefer [`Self::translate_bounds_screen`].
     pub fn translate_bounds(&mut self, delta_pos: Vec2) {
         self.bounds_modifications.push(BoundsModification::Translate(delta_pos));
+    }
+
+    /// Move the plot bounds by a delta in screen points. Works on any axis
+    /// scale where the [`Self::translate_bounds_screen`] also results in a scale
+    /// change for logarithmic scales.
+    pub fn translate_bounds_screen(&mut self, delta_screen: Vec2) {
+        self.bounds_modifications
+            .push(BoundsModification::TranslateScreen(delta_screen));
     }
 
     /// Whether the plot axes were in auto-bounds mode in the last frame. If
@@ -2020,8 +2071,16 @@ impl<'a> PlotUi<'a> {
     /// The pointer drag delta in plot coordinates.
     pub fn pointer_coordinate_drag_delta(&self) -> Vec2 {
         let delta = self.response.drag_delta();
-        let dp_dv = self.last_plot_transform.dpos_dvalue();
-        Vec2::new(delta.x / dp_dv[0] as f32, delta.y / dp_dv[1] as f32)
+        let position = self.pointer_coordinate().unwrap_or(PlotPoint::ZERO);
+        let x = self
+            .transform()
+            .axis_space(Axis::X)
+            .position_delta_from_screen_delta(position.x, delta.x);
+        let y = self
+            .transform()
+            .axis_space(Axis::Y)
+            .position_delta_from_screen_delta(position.y, delta.y);
+        Vec2::new(x as f32, y as f32)
     }
 
     /// Read the transform between plot coordinates and screen coordinates.

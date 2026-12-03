@@ -80,14 +80,14 @@ impl CustomPlotManipulationExample {
                     }
                 }
                 if plot_ui.response().hovered() && pointer_down {
-                    let mut pointer_translate = -plot_ui.pointer_coordinate_drag_delta();
+                    let mut pointer_translate = -plot_ui.response().drag_delta();
                     if self.lock_x {
                         pointer_translate.x = 0.0;
                     }
                     if self.lock_y {
                         pointer_translate.y = 0.0;
                     }
-                    plot_ui.translate_bounds(pointer_translate);
+                    plot_ui.translate_bounds_screen(pointer_translate);
                 }
 
                 let sine_points = PlotPoints::from_explicit_callback(|x| x.sin(), .., 5000);
