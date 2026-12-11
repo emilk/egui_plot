@@ -923,6 +923,7 @@ impl<'a> Plot<'a> {
                     Vec2b::new(self.invert_x, self.invert_y),
                 ),
                 last_click_pos_for_zoom: None,
+                boxed_zoom_press_button: None,
                 x_axis_thickness: Default::default(),
                 y_axis_thickness: Default::default(),
             }
@@ -938,6 +939,7 @@ impl<'a> Plot<'a> {
                     Vec2b::new(self.invert_x, self.invert_y),
                 ),
                 last_click_pos_for_zoom: None,
+                boxed_zoom_press_button: None,
                 x_axis_thickness: Default::default(),
                 y_axis_thickness: Default::default(),
             })
@@ -1176,17 +1178,43 @@ impl<'a> Plot<'a> {
 
         // Zooming
         if self.allow_boxed_zoom {
-            // Save last click to allow boxed zooming
-            if response.drag_started() && response.dragged_by(self.boxed_zoom_pointer_button) {
-                // it would be best for egui that input has a memory of the last click pos
-                // because it's a common pattern
-                mem.last_click_pos_for_zoom = response.hover_pos();
+            let button = self.boxed_zoom_pointer_button;
+            let (button_event, button_down, cancelled) = ui.input(|input| {
+                let button_event = input.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: event_button,
+                        pressed,
+                        ..
+                    } if *event_button == button => Some((*pos, *pressed)),
+                    _ => None,
+                });
+                (
+                    button_event,
+                    input.pointer.button_down(button),
+                    !input.focused || input.key_pressed(egui::Key::Escape) || input.pointer.latest_pos().is_none(),
+                )
+            });
+            let button_event = button_event.map(|(pos, pressed)| {
+                let from_global = ui.ctx().layer_transform_from_global(response.layer_id);
+                (from_global.map_or(pos, |transform| transform * pos), pressed)
+            });
+            // The shared pointer origin can be replaced by a different button.
+            if let Some((pos, true)) = button_event {
+                let owned_press = button_down
+                    && response.is_pointer_button_down_on()
+                    && response.interact_rect.contains(pos)
+                    && (!response.dragged() || response.drag_started());
+                mem.last_click_pos_for_zoom = owned_press.then_some(pos);
+                mem.boxed_zoom_press_button = owned_press.then_some(button);
             }
-            let box_start_pos = mem.last_click_pos_for_zoom;
+            let box_start_pos = mem
+                .last_click_pos_for_zoom
+                .filter(|_| !cancelled && mem.boxed_zoom_press_button == Some(button));
             let box_end_pos = response.hover_pos();
             if let (Some(box_start_pos), Some(box_end_pos)) = (box_start_pos, box_end_pos) {
                 // while dragging prepare a Shape and draw it later on top of the plot
-                if response.dragged_by(self.boxed_zoom_pointer_button) {
+                if response.dragged_by(button) {
                     *response = response.clone().on_hover_cursor(CursorIcon::ZoomIn);
                     let rect = epaint::Rect::from_two_pos(box_start_pos, box_end_pos);
                     let boxed_zoom_rect = (
@@ -1206,10 +1234,13 @@ impl<'a> Plot<'a> {
                     foreground_shapes.push(Shape::Rect(boxed_zoom_rect.0));
                     foreground_shapes.push(Shape::Rect(boxed_zoom_rect.1));
                 }
-                // when the click is release perform the zoom
-                if response.drag_stopped() {
+                // Commit only on release of the configured button.
+                if !button_down
+                    && response.drag_stopped_by(button)
+                    && let Some((release_pos, false)) = button_event
+                {
                     let box_start_pos = mem.transform.value_from_position(box_start_pos);
-                    let box_end_pos = mem.transform.value_from_position(box_end_pos);
+                    let box_end_pos = mem.transform.value_from_position(release_pos);
                     let new_bounds = PlotBounds {
                         min: [box_start_pos.x.min(box_end_pos.x), box_start_pos.y.min(box_end_pos.y)],
                         max: [box_start_pos.x.max(box_end_pos.x), box_start_pos.y.max(box_end_pos.y)],
@@ -1218,10 +1249,20 @@ impl<'a> Plot<'a> {
                         mem.transform.set_bounds(new_bounds);
                         mem.auto_bounds = false.into();
                     }
-                    // reset the boxed zoom state
-                    mem.last_click_pos_for_zoom = None;
                 }
             }
+            if cancelled
+                || !button_down
+                || response.drag_stopped()
+                || !response.is_pointer_button_down_on()
+                || mem.boxed_zoom_press_button != Some(button)
+            {
+                mem.last_click_pos_for_zoom = None;
+                mem.boxed_zoom_press_button = None;
+            }
+        } else {
+            mem.last_click_pos_for_zoom = None;
+            mem.boxed_zoom_press_button = None;
         }
 
         // Note: we catch zoom/pan if the response contains the pointer, even if it

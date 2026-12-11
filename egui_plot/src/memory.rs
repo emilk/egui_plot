@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use egui::Context;
 use egui::Id;
+use egui::PointerButton;
 use egui::Pos2;
 use egui::Vec2b;
 
@@ -31,6 +32,10 @@ pub struct PlotMemory {
 
     /// Allows to remember the first click position when performing a boxed zoom
     pub(crate) last_click_pos_for_zoom: Option<Pos2>,
+
+    /// The button that supplied the boxed zoom position in this live gesture.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) boxed_zoom_press_button: Option<PointerButton>,
 
     /// The thickness of each of the axes the previous frame.
     ///
