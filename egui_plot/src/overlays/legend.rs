@@ -14,7 +14,6 @@ use egui::Shadow;
 use egui::Shape;
 use egui::TextStyle;
 use egui::Ui;
-use egui::Widget;
 use egui::WidgetInfo;
 use egui::epaint::CircleShape;
 use egui::pos2;
@@ -307,9 +306,9 @@ impl LegendWidget {
     }
 }
 
-impl Widget for &mut LegendWidget {
-    fn ui(self, ui: &mut Ui) -> Response {
-        let LegendWidget { rect, entries, config } = self;
+impl LegendWidget {
+    pub(crate) fn show(&mut self, ui: &mut Ui) -> Option<Rect> {
+        let Self { rect, entries, config } = self;
 
         let main_dir = match config.position {
             Corner::LeftTop | Corner::RightTop => Direction::TopDown,
@@ -334,7 +333,7 @@ impl Widget for &mut LegendWidget {
                     ..Default::default()
                 }
                 .multiply_with_opacity(config.background_alpha);
-                background_frame
+                let response = background_frame
                     .show(ui, |ui| {
                         // always show on top of the legend - so we need to use a new scope
                         if main_dir == Direction::TopDown
@@ -344,26 +343,15 @@ impl Widget for &mut LegendWidget {
                         }
                         let mut focus_on_item = None;
 
-                        #[expect(
-                            clippy::expect_used,
-                            reason = "we checked that entries is not empty when creating the legend"
-                        )]
-                        let response_union = entries
-                            .iter_mut()
-                            .map(|entry| {
-                                let response = entry.ui(ui, &config.text_style);
+                        for entry in entries.iter_mut() {
+                            let response = entry.ui(ui, &config.text_style);
 
-                                // Handle interactions. Alt-clicking must be deferred to end of loop
-                                // since it may affect all entries.
-                                handle_interaction_on_legend_item(&response, entry);
-                                if response.clicked() && ui.input(|r| r.modifiers.alt) {
-                                    focus_on_item = Some(entry.id);
-                                }
-
-                                response
-                            })
-                            .reduce(|r1, r2| r1.union(r2))
-                            .expect("No entries in the legend");
+                            // Handle Alt-clicking after all entries have been processed.
+                            handle_interaction_on_legend_item(&response, entry);
+                            if response.clicked() && ui.input(|r| r.modifiers.alt) {
+                                focus_on_item = Some(entry.id);
+                            }
+                        }
 
                         if main_dir == Direction::BottomUp
                             && let Some(title) = &config.title
@@ -374,10 +362,10 @@ impl Widget for &mut LegendWidget {
                         if let Some(focus_on_item) = focus_on_item {
                             handle_focus_on_legend_item(&focus_on_item, entries);
                         }
-
-                        response_union
                     })
-                    .inner
+                    .response;
+                (background_frame.fill != Color32::TRANSPARENT || !background_frame.stroke.is_empty())
+                    .then_some(response.interact_rect)
             })
             .inner
     }

@@ -993,21 +993,21 @@ impl<'a> Plot<'a> {
         (legend, show_xy)
     }
 
-    /// Show legend widget and update memory with legend state.
+    /// Show the legend, update its state, and return its clipped background rect.
     fn show_legend_and_update_memory(
         legend: Option<LegendWidget>,
         ui: &mut Ui,
         mem: &mut PlotMemory,
         hovered_plot_item: &mut Option<ItemId>,
-    ) {
-        if let Some(mut legend) = legend {
-            ui.add(&mut legend);
-            mem.hidden_items = legend.hidden_items();
-            mem.hovered_legend_item = legend.hovered_item();
-            if let Some(item_id) = &mem.hovered_legend_item {
-                hovered_plot_item.get_or_insert(*item_id);
-            }
+    ) -> Option<Rect> {
+        let mut legend = legend?;
+        let background = legend.show(ui);
+        mem.hidden_items = legend.hidden_items();
+        mem.hovered_legend_item = legend.hovered_item();
+        if let Some(item_id) = &mem.hovered_legend_item {
+            hovered_plot_item.get_or_insert(*item_id);
         }
+        background
     }
 
     fn compute_bounds(&self, ui: &Ui, mem: &mut PlotMemory, plot_ui: &PlotUi<'a>, plot_rect: Rect) {
@@ -1344,6 +1344,7 @@ impl<'a> Plot<'a> {
         plot_id: Id,
         transform: &PlotTransform,
         show_xy: Vec2b,
+        cursor_color: Color32,
     ) -> (Vec<Shape>, Vec<Cursor>, Option<ItemId>) {
         let mut child_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -1368,24 +1369,13 @@ impl<'a> Plot<'a> {
             (Vec::new(), None)
         };
 
-        // Draw cursors
-        // Use ui to get the default ruler color from the UI style if not explicitly set
-        let line_color = self.cursor_color.unwrap_or_else(|| rulers_color(ui));
+        // Draw linked cursors here so they stay behind the local cursors.
         let draw_cursor_xy = Vec2b {
             x: self.linked_cursors.as_ref().is_some_and(|group| group.1.x),
             y: self.linked_cursors.as_ref().is_some_and(|group| group.1.y),
         };
         let neighbour_cursors = self.collect_cursors(ui, plot_id);
-        Self::draw_cursor(
-            &neighbour_cursors,
-            false,
-            &mut shapes,
-            line_color,
-            draw_cursor_xy,
-            transform,
-        );
-        Self::draw_cursor(&cursors, true, &mut shapes, line_color, draw_cursor_xy, transform);
-
+        Self::draw_cursor(&neighbour_cursors, &mut shapes, cursor_color, draw_cursor_xy, transform);
         (shapes, cursors, hovered_item_id)
     }
 
@@ -1414,7 +1404,6 @@ impl<'a> Plot<'a> {
 
     fn draw_cursor(
         cursors: &[Cursor],
-        always: bool,
         shapes: &mut Vec<Shape>,
         line_color: Color32,
         draw_cursor_xy: Vec2b,
@@ -1423,7 +1412,7 @@ impl<'a> Plot<'a> {
         for &cursor in cursors {
             match cursor {
                 Cursor::Horizontal { y } => {
-                    if draw_cursor_xy.y || always {
+                    if draw_cursor_xy.y {
                         shapes.push(horizontal_line(
                             transform.position_from_point(&PlotPoint::new(0.0, y)),
                             transform,
@@ -1432,7 +1421,7 @@ impl<'a> Plot<'a> {
                     }
                 }
                 Cursor::Vertical { x } => {
-                    if draw_cursor_xy.x || always {
+                    if draw_cursor_xy.x {
                         shapes.push(vertical_line(
                             transform.position_from_point(&PlotPoint::new(x, 0.0)),
                             transform,
@@ -1689,13 +1678,24 @@ impl<'a> Plot<'a> {
             item.initialize(mem.transform.bounds().range_x());
         }
 
-        let (shapes, plot_cursors, mut hovered_plot_item) =
-            self.collect_shapes(ui, &plot_ui, plot_id, &mem.transform, show_xy);
+        let transform = mem.transform();
+        let cursor_color = self.cursor_color.unwrap_or_else(|| rulers_color(ui));
+        let (mut shapes, plot_cursors, mut hovered_plot_item) =
+            self.collect_shapes(ui, &plot_ui, plot_id, &transform, show_xy, cursor_color);
+        let draw_local_cursors = |shapes: &mut Vec<Shape>| {
+            Self::draw_cursor(&plot_cursors, shapes, cursor_color, Vec2b::TRUE, &transform);
+        };
+        let defer_local_cursors = legend.is_some() && hovered_plot_item.is_none() && !plot_cursors.is_empty();
+        if !defer_local_cursors {
+            draw_local_cursors(&mut shapes);
+        }
 
         // Get the painter from ui and configure it with the plot's clip rect
         // The painter is used to render all accumulated shapes
-        let painter = ui.painter().with_clip_rect(*mem.transform.frame());
+        let painter = ui.painter().with_clip_rect(*transform.frame());
         painter.extend(shapes);
+        // Reserve the usual paint order while the legend lays out its background.
+        let cursor_slot = defer_local_cursors.then(|| painter.add(Shape::Noop));
 
         // Paint interaction shapes (e.g. the boxed zoom rect) on top of the plot contents.
         painter.extend(foreground_shapes);
@@ -1711,7 +1711,18 @@ impl<'a> Plot<'a> {
         );
 
         // Show legend and update memory
-        Self::show_legend_and_update_memory(legend, ui, &mut mem, &mut hovered_plot_item);
+        let legend_background = Self::show_legend_and_update_memory(legend, ui, &mut mem, &mut hovered_plot_item);
+        if let Some(slot) = cursor_slot {
+            let over_legend_background = mem.hovered_legend_item.is_none()
+                && legend_background
+                    .zip(plot_ui.response.hover_pos())
+                    .is_some_and(|(rect, pointer)| rect.contains(pointer));
+            if !over_legend_background {
+                let mut cursors = Vec::new();
+                draw_local_cursors(&mut cursors);
+                painter.set(slot, Shape::Vec(cursors));
+            }
+        }
 
         // Finalize plot
         if let Some((id, _)) = self.linked_cursors.as_ref() {
@@ -1747,7 +1758,6 @@ impl<'a> Plot<'a> {
         };
 
         // Store memory for the next frame.
-        let transform = mem.transform();
         mem.store(ui.ctx(), plot_id);
 
         ui.advance_cursor_after_rect(complete_rect);
