@@ -1915,7 +1915,11 @@ pub struct PlotUi<'a> {
 }
 
 impl<'a> PlotUi<'a> {
-    fn auto_color(&mut self) -> Color32 {
+    /// Returns the next color to be automatically assigned to a plot item.
+    /// Calling this reserves this color, such that new calls to `auto_color`
+    /// this frame (either internally by not assigning a color to a plot item,
+    /// or by calling this manually) will choose a different color.
+    pub fn auto_color(&mut self) -> Color32 {
         let i = self.next_auto_color_idx;
         self.next_auto_color_idx += 1;
         let golden_ratio = std::f32::consts::GOLDEN_RATIO - 1.0; // 0.61803398875
