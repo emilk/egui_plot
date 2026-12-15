@@ -379,6 +379,7 @@ fn visible_line_runs(
 ) -> Vec<Vec<Pos2>> {
     let clip_min_x = transform.value_from_position(clip_rect.min).x;
     let clip_max_x = transform.value_from_position(clip_rect.max).x;
+    let fill_y = fill_y.map(|y| transform.position_from_point_y(y as f64));
     let clip_x_range = clip_min_x.min(clip_max_x)..=clip_min_x.max(clip_max_x);
     let mut line_runs = Vec::new();
     let mut line_run = Vec::new();
@@ -391,7 +392,7 @@ fn visible_line_runs(
             // If we need to draw a fill area, extend the segment rect down to the y
             //  reference before we check the clip intersection
             if let Some(y) = fill_y {
-                segment_rect.extend_with_y(transform.position_from_point_y(y as f64));
+                segment_rect.extend_with_y(y);
             }
             if !clip_rect.intersects(segment_rect) {
                 if !line_run.is_empty() {
