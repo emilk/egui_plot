@@ -199,7 +199,7 @@ impl PlotItem for Line<'_> {
             (*stroke).into()
         };
 
-        let line_runs = visible_line_runs(series.points(), transform, ui.clip_rect());
+        let line_runs = visible_line_runs(series.points(), transform, ui.clip_rect(), fill);
         let n_values: usize = line_runs.iter().map(Vec::len).sum();
 
         // Fill the area between the line and a reference line, if required.
@@ -371,9 +371,15 @@ fn band_points(values_tf: &[Pos2]) -> Vec<BandPoint> {
     band_points
 }
 
-fn visible_line_runs(points: &[PlotPoint], transform: &PlotTransform, clip_rect: Rect) -> Vec<Vec<Pos2>> {
+fn visible_line_runs(
+    points: &[PlotPoint],
+    transform: &PlotTransform,
+    clip_rect: Rect,
+    fill_y: Option<f32>,
+) -> Vec<Vec<Pos2>> {
     let clip_min_x = transform.value_from_position(clip_rect.min).x;
     let clip_max_x = transform.value_from_position(clip_rect.max).x;
+    let fill_y = fill_y.map(|y| transform.position_from_point_y(y as f64));
     let clip_x_range = clip_min_x.min(clip_max_x)..=clip_min_x.max(clip_max_x);
     let mut line_runs = Vec::new();
     let mut line_run = Vec::new();
@@ -382,7 +388,13 @@ fn visible_line_runs(points: &[PlotPoint], transform: &PlotTransform, clip_rect:
         if segment_intersects_x_range(*previous, *next, &clip_x_range) {
             let previous_position = transform.position_from_point(previous);
             let next_position = transform.position_from_point(next);
-            if !clip_rect.intersects(Rect::from_two_pos(previous_position, next_position)) {
+            let mut segment_rect = Rect::from_two_pos(previous_position, next_position);
+            // If we need to draw a fill area, extend the segment rect down to the y
+            //  reference before we check the clip intersection
+            if let Some(y) = fill_y {
+                segment_rect.extend_with_y(y);
+            }
+            if !clip_rect.intersects(segment_rect) {
                 if !line_run.is_empty() {
                     line_runs.push(std::mem::take(&mut line_run));
                 }
