@@ -170,7 +170,8 @@ impl LineExample {
             .invert_x(self.invert_x)
             .invert_y(self.invert_y);
         if self.square {
-            plot = plot.view_aspect(1.0);
+            let side = ui.available_size_before_wrap().min_elem();
+            plot = plot.width(side).height(side);
         }
         if self.proportional {
             plot = plot.data_aspect(1.0);
@@ -189,3 +190,6 @@ impl LineExample {
         .response
     }
 }
+
+#[cfg(test)]
+mod tests;
