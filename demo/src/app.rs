@@ -33,10 +33,16 @@ impl eframe::App for DemoGallery {
 }
 
 impl DemoGallery {
-    // Width of a column in the thumbnails panel.
-    // TODO(#193): I don't know what units this corresponds to, and should be
-    // cleaned up...
-    const COL_WIDTH: f32 = 128.0;
+    // Target image size in logical points, independent of the source texture resolution.
+    const THUMBNAIL_SIZE: f32 = 110.0;
+    const MAX_COLUMNS: usize = 3;
+
+    fn thumbnail_layout(available: f32, padding: f32, gap: f32) -> (usize, f32) {
+        let columns =
+            (((available + gap) / (Self::THUMBNAIL_SIZE + padding + gap)).floor() as usize).clamp(1, Self::MAX_COLUMNS);
+        let size = (available - padding).clamp(0.0, Self::THUMBNAIL_SIZE);
+        (columns, size)
+    }
 
     pub fn new(ctx: &egui::Context) -> Self {
         let examples: Vec<Box<dyn PlotExample>> = vec![
@@ -81,19 +87,29 @@ impl DemoGallery {
     }
 
     fn thumbnails_panel(&mut self, ui: &mut egui::Ui, default_width: f32) {
+        // Grid spacing only falls between columns. Include the button padding in every column.
+        let spacing = ui.spacing();
+        let padding = 2.0 * spacing.button_padding.x.round();
+        let gap = spacing.item_spacing.x.round();
+        let frame = egui::Frame::side_top_panel(ui.style());
+        let separator = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
+        let margins = frame.total_margin().sum().x + separator + spacing.scroll.allocated_width();
+        let max_width = (Self::THUMBNAIL_SIZE + padding + gap) * Self::MAX_COLUMNS as f32 - gap + margins;
+        let heading = egui::TextStyle::Heading.resolve(ui.style());
+        let heading_width = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap("Examples".into(), heading, ui.visuals().text_color())
+                .size()
+                .x
+        });
         egui::Panel::left("examples_panel")
             .default_size(default_width)
-            // Set min_size so the heading is well rendered.
-            .min_size(100.0)
-            // 3 columns + some space extra for buttons.
-            // TODO(#193): get rid of "extra space" calc.
-            .max_size(Self::COL_WIDTH * 3. + 30.)
+            .min_size(heading_width + margins)
+            .max_size(max_width)
             .resizable(true)
             .show(ui, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
-                    let available_width = ui.available_width();
-                    let num_columns = 1.max((available_width / Self::COL_WIDTH).floor() as usize);
-                    let scale = 1.0_f32.min(available_width / (Self::COL_WIDTH * num_columns as f32));
+                    let (num_columns, size) = Self::thumbnail_layout(ui.available_width(), padding, gap);
 
                     ui.heading("Examples");
                     ui.separator();
@@ -101,7 +117,7 @@ impl DemoGallery {
                     let num_examples = self.examples.len();
                     egui::Grid::new("examples_grid").show(ui, |ui| {
                         for index in 0..num_examples {
-                            self.make_cell(index, ui, scale);
+                            self.make_cell(index, ui, size);
                             if (index + 1) % num_columns == 0 {
                                 ui.end_row();
                             }
@@ -183,15 +199,14 @@ impl DemoGallery {
         thumbnail_textures
     }
 
-    fn make_cell(&mut self, index: usize, ui: &mut egui::Ui, scale: f32) {
+    fn make_cell(&mut self, index: usize, ui: &mut egui::Ui, size: f32) {
         let is_selected = self.current_example == Some(index);
 
         let button = {
             let texture = &self.thumbnail_textures[index];
-            // TODO(#193): I don't know what units this corresponds to, and should be
-            // cleaned up.
-            let image = egui::Image::new((texture.id(), Vec2::splat(110.0 * scale)));
-            let mut button = egui::Button::image(image);
+            let image = egui::Image::new((texture.id(), Vec2::splat(size)));
+            // Button::image caps the image at the text height.
+            let mut button = egui::Button::new(image);
 
             if is_selected {
                 button = button.fill(ui.visuals().selection.bg_fill);
@@ -208,5 +223,21 @@ impl DemoGallery {
         if button.clicked() {
             self.current_example = Some(index);
         }
+    }
+}
+
+#[test]
+fn thumbnail_layout_accounts_for_button_and_grid_spacing() {
+    let padding = 16.0;
+    let gap = 8.0;
+    let cell = DemoGallery::THUMBNAIL_SIZE + padding;
+    for (width, columns, image) in [
+        (0.0, 1, 0.0),
+        (100.0, 1, 84.0),
+        (2.0 * cell + gap - 1.0, 1, DemoGallery::THUMBNAIL_SIZE),
+        (2.0 * cell + gap, 2, DemoGallery::THUMBNAIL_SIZE),
+        (4.0 * cell, 3, DemoGallery::THUMBNAIL_SIZE),
+    ] {
+        assert_eq!(DemoGallery::thumbnail_layout(width, padding, gap), (columns, image));
     }
 }
